@@ -53,6 +53,8 @@ MAX_ENGINE_RESTARTS = 10
 
 
 class Engine:
+    ponder = False  # send 'hard' after initialisation (set by --ponder)
+
     def __init__(self, args, options, name=None):
         self.args = args
         self.name = name
@@ -134,7 +136,8 @@ class Engine:
 
     def initialize(self):
         options = ['option {}={}'.format(option, value) for option, value in self.options.items()]
-        return self._write('xboard', 'protover 2', *options)
+        extra = ['hard'] if Engine.ponder else []
+        return self._write('xboard', 'protover 2', *options, *extra)
 
     def newgame(self, variant, time_control, start_fen=None):
         # Drop anything the engine may still have said about the previous game,
@@ -1001,6 +1004,7 @@ def write_json(path, scoreboard, info):
 def main(engine1, engine2, e1_options, e2_options, time_control, variant, num_games, concurrency,
          book, sprt, elo0, elo1, pgn_file=None, json_file=None, e1_name=None, e2_name=None, **kwargs):
     time_control.warn_if_inexact()
+    Engine.ponder = bool(kwargs.get('ponder'))
     warn_if_oversubscribed(variant, concurrency)
     start_fens = load_book(book, variant) if book else None
     scoreboard = Scoreboard(num_games, (elo0, elo1) if sprt else None)
@@ -1066,6 +1070,9 @@ if __name__ == '__main__':
     parser.add_argument('--elo0', type=float, default=0, help='null hypothesis of the SPRT test')
     parser.add_argument('--elo1', type=float, default=10, help='alternative hypothesis of the SPRT test')
     parser.add_argument('-l', '--log-level', default='INFO', help='logging level')
+    parser.add_argument('--ponder', action='store_true',
+                        help="send the xboard 'hard' command to all engines after initialisation, "
+                             "allowing them to think on the opponent's time (xboard engines only)")
     parser.add_argument('--strict-xboard', action='store_true',
                         help='announce only whole-second increments, as the xboard protocol defines them')
     args = parser.parse_args()

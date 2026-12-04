@@ -81,3 +81,5 @@ python combine_results.py machine1.json machine2.json --elo0 0 --elo1 5
 ```
 
 It refuses to mix runs that differ in engines, variant, time control or book unless `--force` is given. The Elo estimate of the game pairs (pentanomial) is reported next to the one of the single games. The SPRT is run like the one of `-s/--sprt`: on the game pairs if there are any, and on the sum of the single games otherwise.
+
+Pass `--ponder` to send the xboard `hard` command to all engines after initialisation, which allows them to think on the opponent's time. It is off by default (no `hard` is sent). It applies to xboard engines only; the harness speaks xboard exclusively, so there is no separate UCI behaviour.
