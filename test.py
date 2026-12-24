@@ -69,6 +69,9 @@ for line in sys.stdin:
             moves.append(random.choice(legal))
             print("move " + moves[-1])
             sys.stdout.flush()
+    elif command[0] == "ping":
+        print("pong " + command[1])
+        sys.stdout.flush()
     elif command[0] == "quit":
         break
 '''
@@ -272,6 +275,48 @@ class TestScoreboard(unittest.TestCase):
         for result in (1, 1, -1, 0):
             scoreboard.record(result)
         self.assertEqual(scoreboard.score, [2, 1, 1])
+
+
+class TestWaitUntilReady(unittest.TestCase):
+    """Covers the wait for engines that are still loading when a game starts."""
+
+    def make_engine(self, source):
+        engine = fairyfishtest.Engine([sys.executable, '-c', source], {}, 'e1')
+        self.addCleanup(engine.close)
+        return engine
+
+    def test_slow_start_does_not_lose_on_time(self):
+        slow_engine = 'import time\ntime.sleep(1.5)\n' + XBOARD_ENGINE
+        time_control = fairyfishtest.TimeControl(1)
+        game = fairyfishtest.Game(self.make_engine(slow_engine), self.make_engine(slow_engine), time_control, 'micro')
+        with unittest.mock.patch.object(fairyfishtest, 'MOVE_TIMEOUT_GRACE', 0):
+            game.play()
+        self.assertGreater(len(game.moves), 0)
+        self.assertIsNone(game.failure)
+
+    def test_engines_without_ping(self):
+        for reply in ('Error (unknown command): ping 1', 'feature ping=0 done=1'):
+            with self.subTest(reply=reply):
+                engine = self.make_engine('import sys\nfor line in sys.stdin:\n'
+                                          '    if line.strip() == "quit": break\n'
+                                          '    print("{}", flush=True)'.format(reply))
+                engine.wait_until_ready()
+                self.assertTrue(engine.ready.is_set())
+                self.assertFalse(engine.supports_ping)
+
+    def test_silent_engine_is_waited_for_once(self):
+        engine = self.make_engine(IDLE_ENGINE[2])
+        with unittest.mock.patch.object(fairyfishtest, 'READY_TIMEOUT', 0.1):
+            with self.assertLogs(level=logging.WARNING):
+                engine.wait_until_ready()
+        self.assertFalse(engine.supports_ping)
+        engine.wait_until_ready()  # returns at once, or the test would take a minute
+
+    def test_dead_engine_is_not_waited_for(self):
+        engine = self.make_engine('import sys\nsys.stdin.readline()')
+        with unittest.mock.patch('fairyfishtest.time.time', return_value=0):
+            engine.wait_until_ready()
+        self.assertTrue(engine.eof)
 
 
 class TestMatchOutput(unittest.TestCase):

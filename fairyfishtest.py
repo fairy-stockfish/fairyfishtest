@@ -40,6 +40,10 @@ import stat_util
 # counted as having lost on time.
 MOVE_TIMEOUT_GRACE = 10
 
+# How long to wait before a game for an engine to answer a ping. An engine that
+# is still loading must not lose its first move on time.
+READY_TIMEOUT = 60
+
 # Error rates and the drawelo the SPRT is run with, as in fishtest.
 SPRT_ALPHA = SPRT_BETA = 0.05
 SPRT_DRAWELO = 200
@@ -62,6 +66,7 @@ class Engine:
         self.partner = None
         self.rank_conversion = False  # convert ranks from zero-based to one-based
         self.options = options
+        self.supports_ping = True  # until the engine turns out not to
         self._start()
 
     def _start(self):
@@ -76,6 +81,7 @@ class Engine:
         self.replies = queue.Queue()
         self.eof = False
         self.death_reported = False
+        self.ready = threading.Event()
         self.reader = threading.Thread(target=self._read_loop, args=(self.process,), daemon=True,
                                        name='{}:reader'.format(self.name) if self.name else None)
         self.reader.start()
@@ -164,6 +170,26 @@ class Engine:
             *(['partner test'] if self.partner else []),
             'level {}'.format(time_control.format_xboard()))
 
+    def wait_until_ready(self):
+        """Waits until the engine has processed the commands sent so far.
+
+        An engine without ping is only waited for once, since it cannot be told
+        from one that is still loading before its features arrive.
+        """
+        if not self.supports_ping:
+            return
+        self.ready.clear()
+        start_time = time.time()
+        if not self._write('ping 1'):
+            return
+        if not self.ready.wait(READY_TIMEOUT):
+            logging.warning('Engine {} did not answer a ping within {} seconds, starting anyway.'
+                            .format(self.name, READY_TIMEOUT))
+            self.supports_ping = False
+        elif time.time() - start_time > 5:
+            logging.warning('Engine {} needed {:.1f} seconds to get ready.'
+                            .format(self.name, time.time() - start_time))
+
     def update_clocks(self, time, otim):
         # times in centiseconds
         return self._write('time {}'.format(int(time * 100)), 'otim {}'.format(int(otim * 100)))
@@ -193,6 +219,15 @@ class Engine:
                         logging.error('Engine sent a move without a move: {}'.format(line.strip()))
                 elif line.startswith(('1-0', '0-1', '1/2-1/2')):
                     self.replies.put(('result', line.strip().split()[0]))
+                elif line.startswith('pong'):
+                    self.ready.set()
+                elif line.startswith('feature') and 'ping=0' in line.split():
+                    self.supports_ping = False
+                    self.ready.set()
+                elif line.startswith('Error') and line.rstrip().endswith('ping 1'):
+                    # "Error (unknown command): ping 1" shows as well that the engine is up
+                    self.supports_ping = False
+                    self.ready.set()
                 elif line.startswith('resign'):
                     self.replies.put(('resign', None))
                 elif line.startswith(('Illegal move', 'Error')):
@@ -202,6 +237,7 @@ class Engine:
         finally:
             if self.process is process:  # not a leftover reader of a restarted engine
                 self.eof = True
+                self.ready.set()  # nothing to wait for any more
             self.replies.put(('eof', None))
 
     def get_move(self, timeout=None):
@@ -377,6 +413,9 @@ class Game:
             start_fen = None
         for engine in self.engines:
             engine.newgame(self.variant, self.time_control, start_fen)
+        # All engines load at the same time, so only wait once all have been told
+        for engine in self.engines:
+            engine.wait_until_ready()
 
     def is_legal(self):
         assert self.moves
