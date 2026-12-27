@@ -6,6 +6,7 @@ import re
 import random
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -158,6 +159,48 @@ class TestBughouse(unittest.TestCase):
         self.assertEqual(self.get_captured('4k2r/8/8/8/8/8/1p6/R3K3[] b - - 0 1', ['b2b1q', 'a1b1']), 'p')
         # promoting does not pass on anything
         self.assertEqual(self.get_captured('4k3/1P6/8/8/8/8/8/4K2R[] w - - 0 1', ['b7b8q']), '')
+
+
+class StubEngine:
+    """Answers with the given (delay, move) pairs and then never again."""
+
+    def __init__(self, replies=()):
+        self.replies = list(replies)
+
+    def get_move(self, timeout=None):
+        delay, move = self.replies.pop(0) if self.replies else (math.inf, None)
+        time.sleep(min(delay, timeout))
+        return ('move', move) if delay <= timeout else ('timeout', None)
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: None
+
+
+class TestFirstDecidedBoard(unittest.TestCase):
+    """The board that ends first decides a two-board game."""
+
+    def play_game(self, replies, mate_delay):
+        """The first engine answers with replies on board 1, its partner is always the one to mate on board 2."""
+        match = fairyfishtest.Match.__new__(fairyfishtest.Match)
+        match.engines = [StubEngine(replies), StubEngine()]
+        match.board2_engines = [StubEngine([(0, 'e7e5'), (mate_delay, 'd8h4')]),
+                                StubEngine([(0, 'f2f3'), (0, 'g2g4')])]
+        match.two_boards = True
+        match.time_control = fairyfishtest.TimeControl(0.5, 0.1)
+        match.variant, match.name, match.pgn = 'bughouse', 'test', None
+        with unittest.mock.patch.object(fairyfishtest, 'MOVE_TIMEOUT_GRACE', 0.4):
+            return match.play_game(False, sf.start_fen('bughouse'))
+
+    def test_time_loss_after_the_partner_won(self):
+        self.assertEqual(self.play_game([], 0.1), (1, []))
+        self.assertEqual(self.play_game([(0.7, 'e2e4')], 0.1), (1, []))
+
+    def test_time_loss_before_the_partner_won(self):
+        self.assertEqual(self.play_game([], 0.55), (-1, [(1, 'time')]))
+        self.assertEqual(self.play_game([(0.7, 'e2e4')], 0.55), (-1, [(1, 'time')]))
+
+    def test_single_result(self):
+        self.assertEqual(self.play_game([(0.2, 'e2e4')], 0.1), (1, []))
 
 
 class TestEngineRestart(unittest.TestCase):

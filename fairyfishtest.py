@@ -396,6 +396,10 @@ class Game:
         # if any, as (index into engines, 'time', 'crash' or 'illegal')
         self.termination = None
         self.failure = None
+        # When the game was decided, as time.time(), to tell which of two boards
+        # ended first
+        self.end_time = None
+        self.last_move_time = None
         self.partner = None
         self.obtained_holdings = ''
         # The pieces received from the partner board as (number of moves played
@@ -447,6 +451,10 @@ class Game:
                 if game_end:
                     self.termination = 'adjudication'
             if game_end:
+                self.end_time = self.last_move_time or time.time()
+                if self.termination == 'time forfeit':
+                    # The flag fell before the late move arrived
+                    self.end_time += self.clock_times[(len(self.moves) - 1) % 2] - self.time_control.increment
                 self.result = int(math.copysign(1, result if len(self.moves) % 2 == 0 else -result)) if result else result
             return game_end
 
@@ -476,8 +484,12 @@ class Game:
             kind, move = engine.get_move(timeout=max(clock, 0) + MOVE_TIMEOUT_GRACE)
             end_time = time.time()
             if kind != 'move':
+                # An engine that did not move in time lost when its flag fell,
+                # not when the grace period was over
+                self.end_time = start_time + max(clock, 0) if kind == 'timeout' else end_time
                 self.abandon(kind, move, idx)
                 return
+            self.last_move_time = end_time
             # Resolve the move before appending it, so that the partner thread
             # never sees the raw 0000 placeholder and reports it as illegal.
             if move == '0000':
@@ -826,6 +838,17 @@ class Scoreboard:
             self.stopped = True
 
 
+def first_decided(game, game2):
+    """Returns the board that decides a two-board game, the one that ended first.
+
+    The other board only notices the end after its next move, so an engine
+    sitting there can still win, lose or run out of time after the game is over.
+    """
+    if game.result is None or game2.result is None:
+        return game2 if game.result is None else game
+    return game if game.end_time <= game2.end_time else game2
+
+
 class Match:
     def __init__(self, engine1, engine2, e1_options, e2_options, time_control, variant='chess',
                  scoreboard=None, start_fens=None, name='match', max_restarts=MAX_ENGINE_RESTARTS, pgn=None):
@@ -925,15 +948,17 @@ class Match:
                 raise board2_error[0]
             logging.debug('Board1: {}, Board2: {}'.format(game.result, game2.result))
             assert game.result in (1, 0, -1) or game2.result in (1, 0, -1)
-            result = (game.result or 0) - (game2.result or 0)
-            if result:
-                result //= abs(result)
+            decisive = first_decided(game, game2)
+            result = game.result if decisive is game else -game2.result
         else:
+            decisive = game
             result = game.result
         assert result in (1, 0, -1)
         logging.debug('Game finished after {} moves.'.format(len(game.moves)))
         boards = [game, game2] if self.two_boards else [game]
-        failures = [(board.engine_ids[board.failure[0]], board.failure[1]) for board in boards if board.failure]
+        # Running out of time after the other board has decided the game is no failure
+        failures = [(board.engine_ids[board.failure[0]], board.failure[1]) for board in boards if board.failure
+                    and (board is decisive or board.failure[1] != 'time')]
         if self.pgn:
             self.pgn.write(self.pgn.next_game(), game, game2 if self.two_boards else None)
         return (-result if flip else result), failures
